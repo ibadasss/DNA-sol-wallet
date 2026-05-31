@@ -1,0 +1,91 @@
+/**
+ * Shared domain types for the DNA Sol Wallet bot.
+ */
+
+/** DEX / launchpad venues we can attribute a BUY to. */
+export type Dex =
+  | 'Raydium'
+  | 'Meteora'
+  | 'Pump.fun'
+  | 'PumpSwap'
+  | 'Unknown';
+
+/** A single detected BUY of the target token by one wallet in one transaction. */
+export interface BuyEvent {
+  /** Owner wallet (base58) that received the token. */
+  readonly wallet: string;
+  /** Transaction signature. */
+  readonly signature: string;
+  /** Slot (block) the transaction landed in. */
+  readonly slot: number;
+  /** Unix timestamp (seconds) of the block. */
+  readonly blockTime: number;
+  /** Seconds elapsed since t0 (LP creation). Can be 0. */
+  readonly relativeSeconds: number;
+  /** SOL spent on this buy (already converted from lamports). */
+  readonly solSpent: number;
+  /** Venue the buy was routed through. */
+  readonly dex: Dex;
+}
+
+/** Per-wallet aggregation across all of its buys inside the window. */
+export interface AggregatedBuyer {
+  readonly wallet: string;
+  /** Sum of SOL spent across every qualifying buy in the window. */
+  totalSolSpent: number;
+  /** Number of distinct buy transactions in the window. */
+  buyCount: number;
+  /** The earliest buy (used for timing / tier classification). */
+  firstBuy: BuyEvent;
+  /** Distinct venues this wallet used. */
+  dexes: Dex[];
+  /** Slot of the earliest buy (used for same-block cabal clustering). */
+  firstSlot: number;
+  /** Flagged as part of a same-block bundle (likely dev/cabal). */
+  isCabal: boolean;
+}
+
+/** Which tier a buyer belongs to. */
+export type Tier = 'TIER_1' | 'TIER_2';
+
+/** Fully-assembled data handed to the Telegram formatter. */
+export interface ReportData {
+  readonly mint: string;
+  readonly solPriceUsd: number;
+  readonly priceSource: string;
+  readonly minBuySol: number;
+  readonly windowSeconds: number;
+  readonly tier1MaxSeconds: number;
+  readonly t0BlockTime: number;
+  readonly tier1: readonly AggregatedBuyer[];
+  readonly tier2: readonly AggregatedBuyer[];
+  /** Total qualifying wallets found before applying the TOP_LIMIT. */
+  readonly totalQualifyingWallets: number;
+  readonly generatedAt: number;
+}
+
+/** Result of locating the liquidity pool creation moment (t0). */
+export interface LpCreation {
+  /** Unix seconds when the pool/curve was first seen on a DEX program. */
+  readonly t0BlockTime: number;
+  /** Slot of t0. */
+  readonly t0Slot: number;
+  /** Signature of the creation/first-DEX transaction. */
+  readonly signature: string;
+  /** Venue detected at creation. */
+  readonly dex: Dex;
+}
+
+/** Input parameters for a single extraction run. */
+export interface ExtractionInput {
+  /** Token mint address (base58). */
+  readonly mint: string;
+  /** Window length in seconds since t0. */
+  readonly windowSeconds: number;
+  /**
+   * Optional explicit t0 (unix seconds). When provided, on-chain LP-creation
+   * discovery is skipped — useful when you already know the launch time and
+   * want to avoid an expensive history scan.
+   */
+  readonly startTimeOverride?: number;
+}

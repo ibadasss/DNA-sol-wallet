@@ -1,0 +1,43 @@
+{
+  "name": "dna-sol-wallet",
+  "version": "1.0.0",
+  "description": "Layer 1 (Data Extraction & Notification) of a Solana Smart Money DNA retroactive research bot. Extracts historical early buyers of a token, filters noise/cabal, and pushes an elite report to Telegram.",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "bin": {
+    "dna-sol-wallet": "dist/index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint \"src/**/*.ts\"",
+    "clean": "rimraf dist"
+  },
+  "keywords": [
+    "solana",
+    "smart-money",
+    "raydium",
+    "meteora",
+    "pumpfun",
+    "telegram",
+    "onchain",
+    "wallet-dna"
+  ],
+  "dependencies": {
+    "@solana/web3.js": "^1.95.4",
+    "axios": "^1.7.7",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.5",
+    "rimraf": "^6.0.1",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.3"
+  }
+}
