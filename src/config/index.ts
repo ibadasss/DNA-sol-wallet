@@ -47,6 +47,20 @@ export interface AppConfig {
     readonly similarityTolerance: number;
     readonly maxSeconds: number;
   };
+  readonly dna: {
+    /** Minimum number of distinct tokens a wallet must appear in to count as DNA. */
+    readonly minAppearances: number;
+    /** How many top-scored wallets to send. */
+    readonly topLimit: number;
+    /** Scoring weights (see correlationService for the formula). */
+    readonly weightAppearance: number;
+    readonly weightTier1: number;
+    readonly weightTier2: number;
+    readonly weightSol: number;
+    readonly cabalPenalty: number;
+    /** Delay between per-token extractions to be gentle on the RPC (ms). */
+    readonly tokenDelayMs: number;
+  };
   readonly rpc: {
     readonly batchSize: number;
     readonly batchDelayMs: number;
@@ -179,6 +193,16 @@ function buildConfig(): AppConfig {
       minWallets: parsePositiveInt('CABAL_MIN_WALLETS', 3),
       similarityTolerance,
       maxSeconds: parseNumber('CABAL_MAX_SECONDS', 2),
+    },
+    dna: {
+      minAppearances: parsePositiveInt('DNA_MIN_APPEARANCES', 2),
+      topLimit: parsePositiveInt('DNA_TOP_LIMIT', 25),
+      weightAppearance: parseNumber('DNA_WEIGHT_APPEARANCE', 10),
+      weightTier1: parseNumber('DNA_WEIGHT_TIER1', 3),
+      weightTier2: parseNumber('DNA_WEIGHT_TIER2', 2),
+      weightSol: parseNumber('DNA_WEIGHT_SOL', 1.5),
+      cabalPenalty: parseNumber('DNA_CABAL_PENALTY', 5),
+      tokenDelayMs: parseNumber('DNA_TOKEN_DELAY_MS', 1000),
     },
     rpc: {
       batchSize: parsePositiveInt('RPC_BATCH_SIZE', 8),

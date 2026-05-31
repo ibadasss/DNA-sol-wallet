@@ -62,6 +62,11 @@ export interface ExtractionResult {
   readonly tier1: AggregatedBuyer[];
   /** Top N buyers in Tier 2 (tier1MaxSeconds .. window end). */
   readonly tier2: AggregatedBuyer[];
+  /**
+   * EVERY wallet that met MIN_BUY_SOL (cabal-flagged, sorted by SOL desc),
+   * NOT trimmed to TOP_LIMIT. Used by Layer 2 cross-token correlation.
+   */
+  readonly allQualifying: AggregatedBuyer[];
   /** Count of wallets that met MIN_BUY_SOL before TOP_LIMIT trimming. */
   readonly totalQualifyingWallets: number;
   /** How many transactions were parsed in the window. */
@@ -135,11 +140,13 @@ export class SolanaService {
     this.flagCabalBundles(qualifying, lp.t0BlockTime);
 
     const { tier1, tier2 } = this.rankAndSplit(qualifying);
+    const allQualifying = [...qualifying].sort((a, b) => b.totalSolSpent - a.totalSolSpent);
 
     return {
       lp,
       tier1,
       tier2,
+      allQualifying,
       totalQualifyingWallets: qualifying.length,
       scannedTransactions: windowSignatures.length,
     };

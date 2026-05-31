@@ -89,3 +89,61 @@ export interface ExtractionInput {
    */
   readonly startTimeOverride?: number;
 }
+
+
+// ==========================================================================
+// Layer 2 — Smart Money DNA (cross-token correlation)
+// ==========================================================================
+
+/** One token in which a wallet appeared as a qualifying early buyer. */
+export interface TokenAppearance {
+  readonly mint: string;
+  readonly tier: Tier;
+  /** SOL spent by the wallet in this token's window. */
+  readonly solSpent: number;
+  /** Seconds after t0 of the wallet's first buy in this token. */
+  readonly relativeSeconds: number;
+  /** Whether the wallet was flagged as cabal/dev in this token. */
+  readonly isCabal: boolean;
+}
+
+/** Aggregated cross-token profile for a single wallet. */
+export interface WalletDnaProfile {
+  readonly wallet: string;
+  /** Number of DISTINCT tokens the wallet was an early buyer in. */
+  appearances: number;
+  /** Per-token breakdown. */
+  readonly tokens: TokenAppearance[];
+  tier1Count: number;
+  tier2Count: number;
+  /** SOL spent summed across every token. */
+  totalSolSpent: number;
+  /** totalSolSpent / appearances. */
+  avgSolPerToken: number;
+  /** In how many tokens the wallet was flagged as cabal/dev. */
+  cabalAppearances: number;
+  /** Composite DNA score (higher = stronger smart-money signal). */
+  dnaScore: number;
+}
+
+/** Fully-assembled DNA leaderboard handed to the Telegram formatter. */
+export interface DnaReport {
+  readonly tokensAnalyzed: readonly string[];
+  readonly totalTokens: number;
+  readonly solPriceUsd: number;
+  readonly priceSource: string;
+  readonly minAppearances: number;
+  readonly minBuySol: number;
+  /** Top N profiles (after min-appearances filter + ranking). */
+  readonly profiles: readonly WalletDnaProfile[];
+  /** Count of recurring wallets before TOP_LIMIT trimming. */
+  readonly totalRecurringWallets: number;
+  readonly generatedAt: number;
+}
+
+/** Per-token extraction outcome fed into the correlation engine. */
+export interface TokenExtraction {
+  readonly mint: string;
+  /** All qualifying buyers (cabal-flagged) for this token. */
+  readonly buyers: readonly AggregatedBuyer[];
+}

@@ -8,7 +8,7 @@
  */
 import axios, { AxiosError } from 'axios';
 import type { AppConfig } from '../config';
-import type { AggregatedBuyer, ReportData } from '../types';
+import type { AggregatedBuyer, DnaReport, ReportData, WalletDnaProfile } from '../types';
 import { retryWithBackoff, sleep } from '../utils/async';
 import {
   escapeHtml,
@@ -42,7 +42,16 @@ export class TelegramService {
 
   /** Build the report and send it (chunked if necessary). */
   public async sendReport(report: ReportData): Promise<void> {
-    const message = buildReportMessage(report);
+    await this.sendChunked(buildReportMessage(report));
+  }
+
+  /** Build and send the Layer 2 Smart Money DNA leaderboard. */
+  public async sendDnaReport(report: DnaReport): Promise<void> {
+    await this.sendChunked(buildDnaReportMessage(report));
+  }
+
+  /** Split a long HTML message and deliver each chunk with gentle pacing. */
+  private async sendChunked(message: string): Promise<void> {
     const chunks = splitIntoChunks(message, SAFE_CHUNK_SIZE);
     logger.info(`[telegram] sending report in ${chunks.length} message(s).`);
     for (let i = 0; i < chunks.length; i += 1) {
@@ -163,6 +172,71 @@ export function renderBuyerLine(
   const when = formatRelativeTime(buyer.firstBuy.relativeSeconds);
   const cabal = buyer.isCabal ? ` ${CABAL_LABEL}` : '';
   return `${rank}. ${link} | Buy: ${escapeHtml(sol)} SOL (~${escapeHtml(usd)}) | Waktu: ${escapeHtml(when)}${cabal}`;
+}
+
+// ==========================================================================
+// Layer 2 — Smart Money DNA leaderboard (pure, exported for testing)
+// ==========================================================================
+
+export function buildDnaReportMessage(report: DnaReport): string {
+  const lines: string[] = [];
+
+  lines.push('🧬 <b>SMART MONEY DNA LEADERBOARD</b> 🧬');
+  lines.push(
+    `Tokens analyzed: <b>${report.totalTokens}</b> | ` +
+      `Min appearances: ${report.minAppearances} | ` +
+      `Min buy: ${escapeHtml(formatSol(report.minBuySol))} SOL`,
+  );
+  lines.push(
+    `SOL Price: ${escapeHtml(formatPrice(report.solPriceUsd))} ` +
+      `<i>(${escapeHtml(report.priceSource)})</i> | ` +
+      `Recurring wallets: ${report.totalRecurringWallets}`,
+  );
+
+  lines.push('');
+  if (report.profiles.length === 0) {
+    lines.push(
+      '<i>No wallet appeared in enough tokens to qualify. ' +
+        'Try lowering DNA_MIN_APPEARANCES or adding more tokens.</i>',
+    );
+  } else {
+    report.profiles.forEach((profile, i) => {
+      lines.push(renderDnaProfileLine(i + 1, profile, report.solPriceUsd));
+    });
+  }
+
+  lines.push('');
+  lines.push(
+    `<i>Generated ${new Date(report.generatedAt * 1000).toISOString()}</i>`,
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * Render one ranked DNA wallet. Example:
+ *   1. 🧬 <a ...>7xKX...39aB</a> | Score: 38.4 | 4/6 tokens | T1:3 T2:1 | 62.0 SOL (~$9,184)
+ */
+export function renderDnaProfileLine(
+  rank: number,
+  profile: WalletDnaProfile,
+  solPriceUsd: number,
+): string {
+  const short = shortenAddress(profile.wallet);
+  const link = `🧬 <a href="${solscanAccountUrl(profile.wallet)}">${escapeHtml(short)}</a>`;
+  const score = profile.dnaScore.toLocaleString('en-US', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  const sol = formatSol(profile.totalSolSpent);
+  const usd = formatUsd(profile.totalSolSpent * solPriceUsd);
+  const tiers = `T1:${profile.tier1Count} T2:${profile.tier2Count}`;
+  const cabal = profile.cabalAppearances > 0 ? ` ${CABAL_LABEL} x${profile.cabalAppearances}` : '';
+  return (
+    `${rank}. ${link} | Score: ${escapeHtml(score)} | ` +
+    `${profile.appearances} tokens | ${tiers} | ` +
+    `${escapeHtml(sol)} SOL (~${escapeHtml(usd)})${cabal}`
+  );
 }
 
 /**
