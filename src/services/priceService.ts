@@ -89,16 +89,18 @@ export class PriceService {
   }
 
   private async fetchJupiter(): Promise<number> {
-    const url = `https://api.jup.ag/price/v2?ids=${WSOL_MINT}`;
+    // Jupiter Price API V3 (free tier on lite-api). Shape:
+    //   { "<mint>": { "usdPrice": 82.5, "decimals": 9, ... } }
+    const url = `https://lite-api.jup.ag/price/v3?ids=${WSOL_MINT}`;
     try {
       const { data } = await axios.get<JupiterPriceResponse>(url, {
         timeout: REQUEST_TIMEOUT_MS,
         headers: { Accept: 'application/json' },
       });
-      const raw = data?.data?.[WSOL_MINT]?.price;
+      const raw = data?.[WSOL_MINT]?.usdPrice;
       const price = typeof raw === 'string' ? Number(raw) : raw;
       if (typeof price !== 'number' || !Number.isFinite(price)) {
-        throw new PriceError('Jupiter response missing a numeric price');
+        throw new PriceError('Jupiter response missing a numeric usdPrice');
       }
       return price;
     } catch (error) {
@@ -135,9 +137,11 @@ export class PriceService {
 // Provider response shapes
 // --------------------------------------------------------------------------
 
-interface JupiterPriceResponse {
-  data?: Record<string, { id: string; type: string; price: string | number } | undefined>;
-}
+/** Jupiter Price API V3 response: keyed by mint -> { usdPrice, ... }. */
+type JupiterPriceResponse = Record<
+  string,
+  { usdPrice?: string | number; decimals?: number } | undefined
+>;
 
 interface CoingeckoPriceResponse {
   solana?: { usd?: number };

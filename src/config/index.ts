@@ -28,8 +28,8 @@ export interface AppConfig {
     readonly commitment: Commitment;
   };
   readonly telegram: {
-    readonly botToken: string;
-    readonly chatId: string;
+    readonly botToken: string | undefined;
+    readonly chatId: string | undefined;
     readonly disablePreview: boolean;
   };
   readonly price: {
@@ -183,8 +183,11 @@ function buildConfig(): AppConfig {
       commitment: parseCommitment(),
     },
     telegram: {
-      botToken: requireString('TELEGRAM_BOT_TOKEN'),
-      chatId: requireString('TELEGRAM_CHAT_ID'),
+      // Optional at load time so live extraction can be tested with --dry-run
+      // using only SOLANA_RPC_URL. Presence is enforced by TelegramService
+      // when an actual send is attempted.
+      botToken: optionalString('TELEGRAM_BOT_TOKEN'),
+      chatId: optionalString('TELEGRAM_CHAT_ID'),
       disablePreview: parseBoolean('TELEGRAM_DISABLE_PREVIEW', true),
     },
     price: {

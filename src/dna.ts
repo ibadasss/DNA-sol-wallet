@@ -223,6 +223,23 @@ function applyOverrides(
   return next;
 }
 
+/** Throw a clear usage error when LIVE mode is requested without Telegram creds. */
+function assertTelegramConfigured(config: AppConfig): void {
+  const { botToken, chatId } = config.telegram;
+  if (!botToken || !chatId) {
+    const missing = [
+      !botToken ? 'TELEGRAM_BOT_TOKEN' : null,
+      !chatId ? 'TELEGRAM_CHAT_ID' : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    throw new CliUsageError(
+      `LIVE mode needs Telegram credentials (missing ${missing}). ` +
+        `Add them to .env, or pass --dry-run to print the leaderboard to the console instead.`,
+    );
+  }
+}
+
 async function run(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
@@ -261,6 +278,12 @@ async function run(): Promise<void> {
   logger.info(`Min appears : ${config.dna.minAppearances} token(s)`);
   logger.info(`Top limit   : ${config.dna.topLimit}`);
   logger.info(`Mode        : ${args.dryRun ? 'DRY RUN (console)' : 'LIVE (Telegram)'}`);
+
+  // Pre-flight: in LIVE mode, fail fast on missing Telegram creds BEFORE the
+  // (potentially long) multi-token scan.
+  if (!args.dryRun) {
+    assertTelegramConfigured(config);
+  }
 
   const solana = new SolanaService(config);
   const price = new PriceService(config);
