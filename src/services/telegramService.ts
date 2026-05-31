@@ -49,9 +49,24 @@ export class TelegramError extends Error {
 
 export class TelegramService {
   private readonly apiBase: string;
+  private readonly chatId: string;
 
   constructor(private readonly config: AppConfig) {
-    this.apiBase = `https://api.telegram.org/bot${config.telegram.botToken}`;
+    const { botToken, chatId } = config.telegram;
+    if (!botToken || !chatId) {
+      const missing = [
+        !botToken ? 'TELEGRAM_BOT_TOKEN' : null,
+        !chatId ? 'TELEGRAM_CHAT_ID' : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      throw new TelegramError(
+        `Telegram is not configured (missing ${missing}). ` +
+          `Set the variable(s) in .env, or use --dry-run to print the report instead.`,
+      );
+    }
+    this.chatId = chatId;
+    this.apiBase = `https://api.telegram.org/bot${botToken}`;
   }
 
   /** Build the report and send it (chunked if necessary). */
@@ -94,7 +109,7 @@ export class TelegramService {
           const { data } = await axios.post<TelegramApiResponse>(
             `${this.apiBase}/sendMessage`,
             {
-              chat_id: this.config.telegram.chatId,
+              chat_id: this.chatId,
               text,
               parse_mode: 'HTML',
               disable_web_page_preview: this.config.telegram.disablePreview,

@@ -54,24 +54,35 @@ export class TokenMetadataService {
   }
 
   private async fetchJupiter(mint: string): Promise<TokenMeta> {
-    const url = `https://tokens.jup.ag/token/${mint}`;
-    const { data } = await axios.get<JupiterToken | null>(url, {
+    // Jupiter Token API V2 search (free tier on lite-api). Returns an array of
+    // matches; we take the entry whose id equals the mint (or the first).
+    const url = `https://lite-api.jup.ag/tokens/v2/search?query=${mint}`;
+    const { data } = await axios.get<JupiterToken[] | null>(url, {
       timeout: REQUEST_TIMEOUT_MS,
       headers: { Accept: 'application/json' },
-      // Jupiter returns 404 for unknown mints; treat as "no metadata".
       validateStatus: (s) => (s >= 200 && s < 300) || s === 404,
     });
-    if (!data || typeof data !== 'object') {
+    if (!Array.isArray(data) || data.length === 0) {
       return { mint, symbol: undefined, name: undefined };
     }
-    const symbol = typeof data.symbol === 'string' && data.symbol.trim() !== '' ? data.symbol.trim() : undefined;
-    const name = typeof data.name === 'string' && data.name.trim() !== '' ? data.name.trim() : undefined;
+    const match = data.find((t) => t?.id === mint) ?? data[0];
+    if (!match || typeof match !== 'object') {
+      return { mint, symbol: undefined, name: undefined };
+    }
+    const symbol =
+      typeof match.symbol === 'string' && match.symbol.trim() !== ''
+        ? match.symbol.trim()
+        : undefined;
+    const name =
+      typeof match.name === 'string' && match.name.trim() !== ''
+        ? match.name.trim()
+        : undefined;
     return { mint, symbol, name };
   }
 }
 
 interface JupiterToken {
-  address?: string;
+  id?: string;
   symbol?: string;
   name?: string;
   decimals?: number;

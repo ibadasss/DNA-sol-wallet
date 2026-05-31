@@ -166,6 +166,12 @@ async function run(): Promise<void> {
   logger.info(`Cabal funder: ${effectiveConfig.cabal.funderDetection ? 'ON' : 'off'}`);
   logger.info(`Mode        : ${args.dryRun ? 'DRY RUN (console)' : 'LIVE (Telegram)'}`);
 
+  // Pre-flight: in LIVE mode, fail fast on missing Telegram creds BEFORE the
+  // (potentially long) on-chain scan, so the user isn't surprised at the end.
+  if (!args.dryRun) {
+    assertTelegramConfigured(effectiveConfig);
+  }
+
   // 1. Fetch SOL price, token metadata, and extract buyers concurrently.
   const solana = new SolanaService(effectiveConfig);
   const price = new PriceService(effectiveConfig);
@@ -208,6 +214,23 @@ async function run(): Promise<void> {
   const telegram = new TelegramService(effectiveConfig);
   await telegram.sendReport(report);
   logger.info('[telegram] report delivered ✅');
+}
+
+/** Throw a clear usage error when LIVE mode is requested without Telegram creds. */
+function assertTelegramConfigured(config: AppConfig): void {
+  const { botToken, chatId } = config.telegram;
+  if (!botToken || !chatId) {
+    const missing = [
+      !botToken ? 'TELEGRAM_BOT_TOKEN' : null,
+      !chatId ? 'TELEGRAM_CHAT_ID' : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    throw new CliUsageError(
+      `LIVE mode needs Telegram credentials (missing ${missing}). ` +
+        `Add them to .env, or pass --dry-run to print the report to the console instead.`,
+    );
+  }
 }
 
 /** Build a shallow-overridden config without mutating the cached singleton. */
