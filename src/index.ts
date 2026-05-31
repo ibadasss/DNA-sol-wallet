@@ -22,6 +22,7 @@ import { PriceService } from './services/priceService';
 import { SolanaService } from './services/solanaService';
 import { TelegramService } from './services/telegramService';
 import { buildReportMessage } from './services/telegramService';
+import { TokenMetadataService } from './services/tokenMetadataService';
 import type { ExtractionInput, ReportData } from './types';
 import { logger, setLogLevel } from './utils/logger';
 
@@ -30,6 +31,7 @@ interface CliArgs {
   minutes: number | undefined;
   start: number | undefined;
   minBuy: number | undefined;
+  funderDetection: boolean;
   dryRun: boolean;
   logLevel: string | undefined;
   help: boolean;
@@ -45,6 +47,7 @@ Options:
   --minutes <n>     Window length since LP creation (default env WINDOW_MINUTES, 15)
   --start <unix>    Explicit t0 (unix seconds); skips on-chain LP discovery
   --min-buy <sol>   Override MIN_BUY_SOL for this run
+  --funder-detection  Enable common-funding-source cabal detection (extra RPC cost)
   --dry-run         Print the report to console instead of sending to Telegram
   --log <level>     Log level: error | warn | info | debug
   -h, --help        Show this help
@@ -59,6 +62,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
     minutes: undefined,
     start: undefined,
     minBuy: undefined,
+    funderDetection: false,
     dryRun: false,
     logLevel: undefined,
     help: false,
@@ -76,6 +80,9 @@ function parseArgs(argv: readonly string[]): CliArgs {
         break;
       case '--dry-run':
         args.dryRun = true;
+        break;
+      case '--funder-detection':
+        args.funderDetection = true;
         break;
       case '--minutes':
         args.minutes = readNumberFlag(argv, (i += 1), token);
@@ -140,7 +147,7 @@ async function run(): Promise<void> {
   setLogLevel(args.logLevel ? normaliseLogLevel(args.logLevel) : config.logLevel);
 
   const windowMinutes = args.minutes ?? config.filters.windowMinutes;
-  const effectiveConfig = applyOverrides(config, args.minBuy);
+  const effectiveConfig = applyOverrides(config, args.minBuy, args.funderDetection);
 
   const input: ExtractionInput = {
     mint: args.mint,
@@ -156,25 +163,30 @@ async function run(): Promise<void> {
   logger.info(`Min buy     : ${effectiveConfig.filters.minBuySol} SOL`);
   logger.info(`Tier-1 edge : 0-${effectiveConfig.filters.tier1MaxSeconds}s`);
   logger.info(`Top limit   : ${effectiveConfig.filters.topLimit}`);
+  logger.info(`Cabal funder: ${effectiveConfig.cabal.funderDetection ? 'ON' : 'off'}`);
   logger.info(`Mode        : ${args.dryRun ? 'DRY RUN (console)' : 'LIVE (Telegram)'}`);
 
-  // 1. Fetch SOL price and extract buyers concurrently — they are independent.
+  // 1. Fetch SOL price, token metadata, and extract buyers concurrently.
   const solana = new SolanaService(effectiveConfig);
   const price = new PriceService(effectiveConfig);
+  const tokenMeta = new TokenMetadataService(effectiveConfig);
 
-  const [extraction, solPrice] = await Promise.all([
+  const [extraction, solPrice, meta] = await Promise.all([
     solana.extractEarlyBuyers(input),
     price.getSolPriceUsd(),
+    tokenMeta.resolve(input.mint),
   ]);
 
   const report: ReportData = {
     mint: input.mint,
+    tokenMeta: meta,
     solPriceUsd: solPrice.usd,
     priceSource: solPrice.source,
     minBuySol: effectiveConfig.filters.minBuySol,
     windowSeconds: input.windowSeconds,
     tier1MaxSeconds: effectiveConfig.filters.tier1MaxSeconds,
     t0BlockTime: extraction.lp.t0BlockTime,
+    t0Dex: extraction.lp.dex,
     tier1: extraction.tier1,
     tier2: extraction.tier2,
     totalQualifyingWallets: extraction.totalQualifyingWallets,
@@ -199,17 +211,22 @@ async function run(): Promise<void> {
 }
 
 /** Build a shallow-overridden config without mutating the cached singleton. */
-function applyOverrides(config: AppConfig, minBuy: number | undefined): AppConfig {
-  if (minBuy === undefined) {
-    return config;
+function applyOverrides(
+  config: AppConfig,
+  minBuy: number | undefined,
+  funderDetection: boolean,
+): AppConfig {
+  let next = config;
+  if (minBuy !== undefined) {
+    if (minBuy < 0) {
+      throw new CliUsageError('--min-buy cannot be negative.');
+    }
+    next = { ...next, filters: { ...next.filters, minBuySol: minBuy } };
   }
-  if (minBuy < 0) {
-    throw new CliUsageError('--min-buy cannot be negative.');
+  if (funderDetection) {
+    next = { ...next, cabal: { ...next.cabal, funderDetection: true } };
   }
-  return {
-    ...config,
-    filters: { ...config.filters, minBuySol: minBuy },
-  };
+  return next;
 }
 
 function normaliseLogLevel(level: string): 'error' | 'warn' | 'info' | 'debug' {

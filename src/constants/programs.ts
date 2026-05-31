@@ -30,7 +30,25 @@ export const DEX_PROGRAMS: Readonly<Record<string, Dex>> = {
   // ---- Pump.fun ----
   '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'Pump.fun', // bonding curve
   pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: 'PumpSwap', // Pump AMM (post-migration)
+
+  // ---- Orca ----
+  whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: 'Orca', // Whirlpools
+
+  // ---- Jupiter (aggregator/router) ----
+  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'Jupiter', // v6
+  JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB: 'Jupiter', // v4
+  JUP2jxvXaqu7NQY1GmNF4m1vodw12LVXYxbFL2uJvfo: 'Jupiter', // v2/v3 (legacy)
 };
+
+/**
+ * Aggregators/routers. Trades may be ROUTED through these without a known AMM
+ * program appearing at the top level. We still treat them as a tradable venue.
+ */
+export const AGGREGATOR_PROGRAM_IDS: ReadonlySet<string> = new Set([
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4',
+  'JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB',
+  'JUP2jxvXaqu7NQY1GmNF4m1vodw12LVXYxbFL2uJvfo',
+]);
 
 /** Fast lookup set of all DEX program ids. */
 export const DEX_PROGRAM_IDS: ReadonlySet<string> = new Set(

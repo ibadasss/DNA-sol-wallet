@@ -82,3 +82,24 @@ export function formatRelativeTime(totalSeconds: number): string {
   const seconds = s % 60;
   return seconds === 0 ? `+${minutes}m` : `+${minutes}m ${seconds}s`;
 }
+
+/**
+ * Build a human-friendly token title: "$BONK (Bonk)" when known, falling back
+ * to a shortened mint. `symbol`/`name` may be undefined.
+ */
+export function formatTokenTitle(
+  mint: string,
+  symbol: string | undefined,
+  name: string | undefined,
+): string {
+  if (symbol && name && name.toLowerCase() !== symbol.toLowerCase()) {
+    return `$${symbol} (${name})`;
+  }
+  if (symbol) {
+    return `$${symbol}`;
+  }
+  if (name) {
+    return name;
+  }
+  return shortenAddress(mint, 4, 4);
+}

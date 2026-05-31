@@ -28,6 +28,7 @@ import { CorrelationService } from './services/correlationService';
 import { PriceService } from './services/priceService';
 import { SolanaService } from './services/solanaService';
 import { TelegramService, buildDnaReportMessage } from './services/telegramService';
+import { TokenMetadataService } from './services/tokenMetadataService';
 import type { DnaReport, ExtractionInput, TokenExtraction } from './types';
 import { sleep } from './utils/async';
 import { logger, setLogLevel } from './utils/logger';
@@ -42,6 +43,7 @@ interface CliArgs {
   file: string | undefined;
   minutes: number | undefined;
   minBuy: number | undefined;
+  funderDetection: boolean;
   dryRun: boolean;
   logLevel: string | undefined;
   help: boolean;
@@ -60,6 +62,7 @@ Options:
   --file <path>     Read token mints from a file
   --minutes <n>     Window length since LP creation (default env WINDOW_MINUTES, 15)
   --min-buy <sol>   Override MIN_BUY_SOL for this run
+  --funder-detection  Enable common-funding-source cabal detection (extra RPC cost)
   --dry-run         Print the leaderboard to console instead of Telegram
   --log <level>     Log level: error | warn | info | debug
   -h, --help        Show this help
@@ -93,6 +96,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
     file: undefined,
     minutes: undefined,
     minBuy: undefined,
+    funderDetection: false,
     dryRun: false,
     logLevel: undefined,
     help: false,
@@ -110,6 +114,9 @@ function parseArgs(argv: readonly string[]): CliArgs {
         break;
       case '--dry-run':
         args.dryRun = true;
+        break;
+      case '--funder-detection':
+        args.funderDetection = true;
         break;
       case '--file':
         args.file = argv[(i += 1)];
@@ -198,14 +205,22 @@ function normaliseLogLevel(level: string): LogLevel {
   return 'info';
 }
 
-function applyOverrides(config: AppConfig, minBuy: number | undefined): AppConfig {
-  if (minBuy === undefined) {
-    return config;
+function applyOverrides(
+  config: AppConfig,
+  minBuy: number | undefined,
+  funderDetection: boolean,
+): AppConfig {
+  let next = config;
+  if (minBuy !== undefined) {
+    if (minBuy < 0) {
+      throw new CliUsageError('--min-buy cannot be negative.');
+    }
+    next = { ...next, filters: { ...next.filters, minBuySol: minBuy } };
   }
-  if (minBuy < 0) {
-    throw new CliUsageError('--min-buy cannot be negative.');
+  if (funderDetection) {
+    next = { ...next, cabal: { ...next.cabal, funderDetection: true } };
   }
-  return { ...config, filters: { ...config.filters, minBuySol: minBuy } };
+  return next;
 }
 
 async function run(): Promise<void> {
@@ -232,7 +247,7 @@ async function run(): Promise<void> {
 
   const baseConfig = loadConfig();
   setLogLevel(args.logLevel ? normaliseLogLevel(args.logLevel) : baseConfig.logLevel);
-  const config = applyOverrides(baseConfig, args.minBuy);
+  const config = applyOverrides(baseConfig, args.minBuy, args.funderDetection);
 
   const windowMinutes = args.minutes ?? config.filters.windowMinutes;
   const windowSeconds = Math.round(windowMinutes * 60);
@@ -250,6 +265,7 @@ async function run(): Promise<void> {
   const solana = new SolanaService(config);
   const price = new PriceService(config);
   const correlation = new CorrelationService(config);
+  const tokenMeta = new TokenMetadataService(config);
 
   // Kick off the (independent) price fetch immediately.
   const pricePromise = price.getSolPriceUsd();
@@ -270,10 +286,14 @@ async function run(): Promise<void> {
       ...(spec.start !== undefined ? { startTimeOverride: spec.start } : {}),
     };
     try {
-      const result = await solana.extractEarlyBuyers(input);
-      extractions.push({ mint: spec.mint, buyers: result.allQualifying });
+      const [result, meta] = await Promise.all([
+        solana.extractEarlyBuyers(input),
+        tokenMeta.resolve(spec.mint),
+      ]);
+      extractions.push({ mint: spec.mint, meta, buyers: result.allQualifying });
+      const label = meta.symbol ? `$${meta.symbol}` : spec.mint.slice(0, 8);
       logger.info(
-        `[dna] (${i + 1}/${specs.length}) ${spec.mint} -> ` +
+        `[dna] (${i + 1}/${specs.length}) ${label} -> ` +
           `${result.allQualifying.length} qualifying wallets.`,
       );
     } catch (error) {
@@ -304,6 +324,7 @@ async function run(): Promise<void> {
 
   const report: DnaReport = {
     tokensAnalyzed: extractions.map((e) => e.mint),
+    tokenMetas: extractions.flatMap((e) => (e.meta ? [e.meta] : [])),
     totalTokens: extractions.length,
     solPriceUsd: solPrice.usd,
     priceSource: solPrice.source,

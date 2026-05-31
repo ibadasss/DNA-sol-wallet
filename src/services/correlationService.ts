@@ -46,6 +46,7 @@ export class CorrelationService {
 
     for (const extraction of extractions) {
       const mint = extraction.mint;
+      const symbol = extraction.meta?.symbol;
       for (const buyer of extraction.buyers) {
         // Guard against double-counting the same wallet within the same token.
         const seen = seenTokensPerWallet.get(buyer.wallet) ?? new Set<string>();
@@ -59,6 +60,7 @@ export class CorrelationService {
           buyer.firstBuy.relativeSeconds <= tier1Max ? 'TIER_1' : 'TIER_2';
         const appearance: TokenAppearance = {
           mint,
+          symbol,
           tier,
           solSpent: buyer.totalSolSpent,
           relativeSeconds: buyer.firstBuy.relativeSeconds,

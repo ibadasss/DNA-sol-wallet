@@ -15,6 +15,7 @@ import {
   formatPrice,
   formatRelativeTime,
   formatSol,
+  formatTokenTitle,
   formatUsd,
   shortenAddress,
   solscanAccountUrl,
@@ -25,6 +26,19 @@ import { logger } from '../utils/logger';
 const TELEGRAM_MAX_MESSAGE = 4096;
 const SAFE_CHUNK_SIZE = 3800;
 const CABAL_LABEL = '[⚠️ POTENTIAL CABAL/DEV]';
+
+/** Human-readable suffix explaining WHY a wallet was flagged. */
+function cabalReasonSuffix(reasons: readonly string[]): string {
+  if (reasons.length === 0) {
+    return '';
+  }
+  const map: Record<string, string> = {
+    'same-block-bundle': 'same-block bundle',
+    'common-funder': 'shared funder',
+  };
+  const labels = reasons.map((r) => map[r] ?? r);
+  return ` ${CABAL_LABEL} <i>(${escapeHtml(labels.join(', '))})</i>`;
+}
 
 export class TelegramError extends Error {
   constructor(message: string) {
@@ -112,16 +126,25 @@ export function buildReportMessage(report: ReportData): string {
   const lines: string[] = [];
 
   const windowMinutes = Math.round(report.windowSeconds / 60);
+  const title = formatTokenTitle(
+    report.mint,
+    report.tokenMeta?.symbol,
+    report.tokenMeta?.name,
+  );
   lines.push('🚀 <b>HISTORICAL EARLY BUYERS REPORT</b> 🚀');
-  lines.push(`Token: <code>${escapeHtml(report.mint)}</code>`);
+  lines.push(`Token: <b>${escapeHtml(title)}</b>`);
+  lines.push(`Mint: <code>${escapeHtml(report.mint)}</code>`);
   lines.push(
     `Filter: Min Buy ${escapeHtml(formatSol(report.minBuySol))} SOL | ` +
       `SOL Price: ${escapeHtml(formatPrice(report.solPriceUsd))} ` +
       `<i>(${escapeHtml(report.priceSource)})</i>`,
   );
   lines.push(
-    `Window: first ${windowMinutes}m since LP creation | ` +
+    `Window: first ${windowMinutes}m since ${escapeHtml(report.t0Dex)} LP creation | ` +
       `Qualifying wallets: ${report.totalQualifyingWallets}`,
+  );
+  lines.push(
+    '<i>Each row shows the FIRST buy (size @ time) and the wallet TOTAL across the window.</i>',
   );
 
   // ---- Tier 1 ----
@@ -159,7 +182,14 @@ export function buildReportMessage(report: ReportData): string {
   return lines.join('\n');
 }
 
-/** Render one ranked buyer row exactly in the spec template style. */
+/**
+ * Render one ranked buyer row. To avoid the misleading "25 SOL @ +2s" problem,
+ * we show the FIRST buy (its own size + time) separately from the wallet TOTAL
+ * across the whole window (with the number of buys).
+ *
+ * Example:
+ *   1. 🔗 7xKX...39aB | First: 5.0 SOL @ +2s | Total: 25.0 SOL (~$3,705, 3 buys) [⚠️ ...]
+ */
 export function renderBuyerLine(
   rank: number,
   buyer: AggregatedBuyer,
@@ -167,11 +197,18 @@ export function renderBuyerLine(
 ): string {
   const short = shortenAddress(buyer.wallet);
   const link = `🔗 <a href="${solscanAccountUrl(buyer.wallet)}">${escapeHtml(short)}</a>`;
-  const sol = formatSol(buyer.totalSolSpent);
-  const usd = formatUsd(buyer.totalSolSpent * solPriceUsd);
+  const firstSol = formatSol(buyer.firstBuy.solSpent);
   const when = formatRelativeTime(buyer.firstBuy.relativeSeconds);
-  const cabal = buyer.isCabal ? ` ${CABAL_LABEL}` : '';
-  return `${rank}. ${link} | Buy: ${escapeHtml(sol)} SOL (~${escapeHtml(usd)}) | Waktu: ${escapeHtml(when)}${cabal}`;
+  const totalSol = formatSol(buyer.totalSolSpent);
+  const totalUsd = formatUsd(buyer.totalSolSpent * solPriceUsd);
+  const buys = buyer.buyCount === 1 ? '1 buy' : `${buyer.buyCount} buys`;
+  const venue = buyer.dexes.length > 0 ? ` | ${escapeHtml(buyer.dexes.join('/'))}` : '';
+  const cabal = cabalReasonSuffix(buyer.cabalReasons);
+  return (
+    `${rank}. ${link} | ` +
+    `First: ${escapeHtml(firstSol)} SOL @ ${escapeHtml(when)} | ` +
+    `Total: ${escapeHtml(totalSol)} SOL (~${escapeHtml(totalUsd)}, ${buys})${venue}${cabal}`
+  );
 }
 
 // ==========================================================================
@@ -200,6 +237,9 @@ export function buildDnaReportMessage(report: DnaReport): string {
         'Try lowering DNA_MIN_APPEARANCES or adding more tokens.</i>',
     );
   } else {
+    lines.push(
+      '<i>Score rewards recurrence across tokens; cabal/dev wallets are penalised.</i>',
+    );
     report.profiles.forEach((profile, i) => {
       lines.push(renderDnaProfileLine(i + 1, profile, report.solPriceUsd));
     });
@@ -214,8 +254,10 @@ export function buildDnaReportMessage(report: DnaReport): string {
 }
 
 /**
- * Render one ranked DNA wallet. Example:
- *   1. 🧬 <a ...>7xKX...39aB</a> | Score: 38.4 | 4/6 tokens | T1:3 T2:1 | 62.0 SOL (~$9,184)
+ * Render one ranked DNA wallet plus a compact per-token breakdown line.
+ * Example:
+ *   1. 🧬 7xKX...39aB | Score: 38.4 | 4 tokens | T1:3 T2:1 | 62.0 SOL (~$9,184)
+ *      ↳ $WIF +2s · $BONK +6s · $POPCAT +3m · $MEW +1m
  */
 export function renderDnaProfileLine(
   rank: number,
@@ -231,11 +273,28 @@ export function renderDnaProfileLine(
   const sol = formatSol(profile.totalSolSpent);
   const usd = formatUsd(profile.totalSolSpent * solPriceUsd);
   const tiers = `T1:${profile.tier1Count} T2:${profile.tier2Count}`;
-  const cabal = profile.cabalAppearances > 0 ? ` ${CABAL_LABEL} x${profile.cabalAppearances}` : '';
+  const cabal =
+    profile.cabalAppearances > 0
+      ? ` ${CABAL_LABEL} <i>(in ${profile.cabalAppearances} token${profile.cabalAppearances > 1 ? 's' : ''})</i>`
+      : '';
+
+  // Per-token breakdown (cap to keep the line readable).
+  const MAX_TOKENS_SHOWN = 6;
+  const parts = profile.tokens
+    .slice(0, MAX_TOKENS_SHOWN)
+    .map((t) => {
+      const label = t.symbol ? `$${t.symbol}` : shortenAddress(t.mint, 4, 3);
+      return `${escapeHtml(label)} ${escapeHtml(formatRelativeTime(t.relativeSeconds))}`;
+    });
+  const more = profile.tokens.length > MAX_TOKENS_SHOWN
+    ? ` +${profile.tokens.length - MAX_TOKENS_SHOWN} more`
+    : '';
+  const breakdown = parts.length > 0 ? `\n   ↳ ${parts.join(' · ')}${more}` : '';
+
   return (
     `${rank}. ${link} | Score: ${escapeHtml(score)} | ` +
     `${profile.appearances} tokens | ${tiers} | ` +
-    `${escapeHtml(sol)} SOL (~${escapeHtml(usd)})${cabal}`
+    `${escapeHtml(sol)} SOL (~${escapeHtml(usd)})${cabal}${breakdown}`
   );
 }
 

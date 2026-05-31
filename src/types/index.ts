@@ -2,13 +2,19 @@
  * Shared domain types for the DNA Sol Wallet bot.
  */
 
-/** DEX / launchpad venues we can attribute a BUY to. */
+/** DEX / launchpad / aggregator venues we can attribute a BUY to. */
 export type Dex =
   | 'Raydium'
   | 'Meteora'
   | 'Pump.fun'
   | 'PumpSwap'
+  | 'Jupiter'
+  | 'Orca'
+  | 'Other DEX'
   | 'Unknown';
+
+/** Why a wallet was flagged as cabal/dev (for transparent reporting). */
+export type CabalReason = 'same-block-bundle' | 'common-funder';
 
 /** A single detected BUY of the target token by one wallet in one transaction. */
 export interface BuyEvent {
@@ -41,22 +47,39 @@ export interface AggregatedBuyer {
   dexes: Dex[];
   /** Slot of the earliest buy (used for same-block cabal clustering). */
   firstSlot: number;
-  /** Flagged as part of a same-block bundle (likely dev/cabal). */
+  /** Flagged as part of a same-block bundle or common-funder cluster (likely dev/cabal). */
   isCabal: boolean;
+  /** Specific reasons the wallet was flagged (empty when not flagged). */
+  cabalReasons: CabalReason[];
+  /** The funding wallet that bankrolled this buyer just before launch, if detected. */
+  funder?: string;
 }
 
 /** Which tier a buyer belongs to. */
 export type Tier = 'TIER_1' | 'TIER_2';
 
+/** Lightweight token identity used to make reports human-readable. */
+export interface TokenMeta {
+  readonly mint: string;
+  /** Ticker symbol, e.g. "BONK". Undefined when unknown. */
+  readonly symbol: string | undefined;
+  /** Full name, e.g. "Bonk". Undefined when unknown. */
+  readonly name: string | undefined;
+}
+
 /** Fully-assembled data handed to the Telegram formatter. */
 export interface ReportData {
   readonly mint: string;
+  /** Resolved token identity (symbol/name) when available. */
+  readonly tokenMeta?: TokenMeta;
   readonly solPriceUsd: number;
   readonly priceSource: string;
   readonly minBuySol: number;
   readonly windowSeconds: number;
   readonly tier1MaxSeconds: number;
   readonly t0BlockTime: number;
+  /** Venue detected at t0 (LP/curve creation). */
+  readonly t0Dex: Dex;
   readonly tier1: readonly AggregatedBuyer[];
   readonly tier2: readonly AggregatedBuyer[];
   /** Total qualifying wallets found before applying the TOP_LIMIT. */
@@ -98,6 +121,8 @@ export interface ExtractionInput {
 /** One token in which a wallet appeared as a qualifying early buyer. */
 export interface TokenAppearance {
   readonly mint: string;
+  /** Ticker symbol if known (for readable per-token breakdowns). */
+  readonly symbol: string | undefined;
   readonly tier: Tier;
   /** SOL spent by the wallet in this token's window. */
   readonly solSpent: number;
@@ -129,6 +154,8 @@ export interface WalletDnaProfile {
 /** Fully-assembled DNA leaderboard handed to the Telegram formatter. */
 export interface DnaReport {
   readonly tokensAnalyzed: readonly string[];
+  /** Resolved identities for analyzed tokens (parallel to tokensAnalyzed where known). */
+  readonly tokenMetas?: readonly TokenMeta[];
   readonly totalTokens: number;
   readonly solPriceUsd: number;
   readonly priceSource: string;
@@ -144,6 +171,8 @@ export interface DnaReport {
 /** Per-token extraction outcome fed into the correlation engine. */
 export interface TokenExtraction {
   readonly mint: string;
+  /** Token identity (symbol/name) if resolved. */
+  readonly meta?: TokenMeta;
   /** All qualifying buyers (cabal-flagged) for this token. */
   readonly buyers: readonly AggregatedBuyer[];
 }

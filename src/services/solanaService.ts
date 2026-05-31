@@ -33,10 +33,17 @@ import {
   type TokenBalance,
 } from '@solana/web3.js';
 import type { AppConfig } from '../config';
-import { DEX_PROGRAM_IDS, resolveDex, WSOL_MINT } from '../constants/programs';
+import {
+  AGGREGATOR_PROGRAM_IDS,
+  DEX_PROGRAM_IDS,
+  TOKEN_PROGRAM_IDS,
+  resolveDex,
+  WSOL_MINT,
+} from '../constants/programs';
 import type {
   AggregatedBuyer,
   BuyEvent,
+  CabalReason,
   Dex,
   ExtractionInput,
   LpCreation,
@@ -138,6 +145,7 @@ export class SolanaService {
     );
 
     this.flagCabalBundles(qualifying, lp.t0BlockTime);
+    await this.flagCommonFunders(qualifying, lp.t0BlockTime);
 
     const { tier1, tier2 } = this.rankAndSplit(qualifying);
     const allQualifying = [...qualifying].sort((a, b) => b.totalSolSpent - a.totalSolSpent);
@@ -264,7 +272,10 @@ export class SolanaService {
       }
       const programIds = collectProgramIds(tx);
       const dex = resolveDex(programIds);
-      if (dex !== 'Unknown') {
+      // t0 must be an actual pool/curve creation venue, not an aggregator.
+      // Jupiter routes through pools but does not *create* them.
+      const isCreationVenue = dex !== 'Unknown' && dex !== 'Jupiter';
+      if (isCreationVenue) {
         return {
           t0BlockTime: sig.blockTime,
           t0Slot: sig.slot,
@@ -350,6 +361,7 @@ export class SolanaService {
           dexes: [ev.dex],
           firstSlot: ev.slot,
           isCabal: false,
+          cabalReasons: [],
         });
         continue;
       }
@@ -399,15 +411,134 @@ export class SolanaService {
       for (const cluster of clusterBySimilarAmount(group, similarityTolerance)) {
         if (cluster.length > minWallets) {
           for (const buyer of cluster) {
-            buyer.isCabal = true;
+            flagCabal(buyer, 'same-block-bundle');
             flagged += 1;
           }
         }
       }
     }
     if (flagged > 0) {
-      logger.info(`[cabal] flagged ${flagged} wallet(s) as potential cabal/dev bundles.`);
+      logger.info(`[cabal] flagged ${flagged} wallet(s) via same-block bundling.`);
     }
+  }
+
+  /**
+   * Stronger anti-cabal signal: detect wallets bankrolled by a COMMON FUNDER
+   * shortly before they bought. Dev/cabal wallets are typically fresh wallets
+   * funded from one source wallet right before launch — a fingerprint that
+   * survives even when they deliberately vary buy sizes or spread across slots.
+   *
+   * For each buyer we look back over its recent signature history (bounded) for
+   * an inbound SOL transfer that arrived BEFORE its first buy, and record the
+   * sender as the buyer's `funder`. Buyers sharing a funder (more than
+   * CABAL_MIN_WALLETS of them) are flagged.
+   *
+   * This is OPT-IN (config.cabal.funderDetection) because it costs extra RPC
+   * calls. It is bounded by `funderMaxWallets` to cap that cost.
+   */
+  private async flagCommonFunders(
+    buyers: readonly AggregatedBuyer[],
+    t0BlockTime: number,
+  ): Promise<void> {
+    if (!this.config.cabal.funderDetection || buyers.length === 0) {
+      return;
+    }
+    // Only inspect buyers near the launch (where bundling happens) and cap cost.
+    const candidates = buyers
+      .filter(
+        (b) =>
+          this.config.cabal.funderMaxSeconds <= 0 ||
+          b.firstBuy.blockTime - t0BlockTime <= this.config.cabal.funderMaxSeconds,
+      )
+      .slice(0, this.config.cabal.funderMaxWallets);
+
+    if (candidates.length <= this.config.cabal.minWallets) {
+      return;
+    }
+
+    logger.info(
+      `[cabal] common-funder scan over ${candidates.length} early buyer(s) ...`,
+    );
+
+    await mapInBatches(
+      candidates,
+      async (buyer) => {
+        const funder = await this.findPreBuyFunder(buyer);
+        if (funder) {
+          buyer.funder = funder;
+        }
+      },
+      {
+        batchSize: this.config.rpc.batchSize,
+        delayMs: this.config.rpc.batchDelayMs,
+      },
+    );
+
+    // Group by funder and flag clusters larger than the threshold.
+    const byFunder = new Map<string, AggregatedBuyer[]>();
+    for (const buyer of candidates) {
+      if (!buyer.funder) {
+        continue;
+      }
+      const group = byFunder.get(buyer.funder);
+      if (group) {
+        group.push(buyer);
+      } else {
+        byFunder.set(buyer.funder, [buyer]);
+      }
+    }
+
+    let flagged = 0;
+    for (const group of byFunder.values()) {
+      if (group.length > this.config.cabal.minWallets) {
+        for (const buyer of group) {
+          flagCabal(buyer, 'common-funder');
+          flagged += 1;
+        }
+      }
+    }
+    if (flagged > 0) {
+      logger.info(`[cabal] flagged ${flagged} wallet(s) via common funding source.`);
+    }
+  }
+
+  /**
+   * Find the wallet that sent SOL to `buyer` shortly before its first buy.
+   * Returns the funder's base58 address, or undefined when none is found.
+   */
+  private async findPreBuyFunder(buyer: AggregatedBuyer): Promise<string | undefined> {
+    let owner: PublicKey;
+    try {
+      owner = new PublicKey(buyer.wallet);
+    } catch {
+      return undefined;
+    }
+
+    // Pull a small slice of the wallet's history at/just before the first buy.
+    const sigs = await this.rpc(
+      (conn) =>
+        conn.getSignaturesForAddress(
+          owner,
+          { before: buyer.firstBuy.signature, limit: this.config.cabal.funderLookback },
+          this.finality,
+        ),
+      `funder:getSignaturesForAddress(${buyer.wallet.slice(0, 8)})`,
+    ).catch(() => [] as Awaited<ReturnType<Connection['getSignaturesForAddress']>>);
+
+    for (const sig of sigs) {
+      if (sig.err !== null) {
+        continue;
+      }
+      const tx = await this.getParsedTransaction(sig.signature);
+      if (!tx) {
+        continue;
+      }
+      const funder = findNativeSolSender(tx, buyer.wallet);
+      if (funder) {
+        return funder;
+      }
+    }
+    return undefined;
   }
 
   private rankAndSplit(buyers: AggregatedBuyer[]): {
@@ -437,6 +568,64 @@ export class SolanaService {
 
 type AnyInstruction = ParsedInstruction | PartiallyDecodedInstruction;
 
+/** Mark a buyer as cabal and record the reason (de-duplicated). */
+function flagCabal(buyer: AggregatedBuyer, reason: CabalReason): void {
+  buyer.isCabal = true;
+  if (!buyer.cabalReasons.includes(reason)) {
+    buyer.cabalReasons.push(reason);
+  }
+}
+
+/**
+ * Return the wallet that sent native SOL to `recipient` in this transaction
+ * (a simple System-program transfer / balance increase), or undefined.
+ *
+ * Heuristic: find the recipient's positive native-balance delta, then attribute
+ * it to the signer whose balance decreased by at least that amount (minus fee).
+ * This reliably catches the "one funder tops up many fresh wallets" pattern.
+ */
+export function findNativeSolSender(
+  tx: ParsedTransactionWithMeta,
+  recipient: string,
+): string | undefined {
+  const meta = tx.meta;
+  if (!meta || meta.err !== null) {
+    return undefined;
+  }
+  const keys = tx.transaction.message.accountKeys;
+  const recipientIdx = keys.findIndex((k) => k.pubkey.toBase58() === recipient);
+  if (recipientIdx < 0) {
+    return undefined;
+  }
+  const pre = meta.preBalances[recipientIdx];
+  const post = meta.postBalances[recipientIdx];
+  if (typeof pre !== 'number' || typeof post !== 'number') {
+    return undefined;
+  }
+  const received = post - pre;
+  if (received <= 0) {
+    return undefined; // recipient did not gain SOL here
+  }
+
+  // Find the signer whose balance dropped by ~received (allowing for fee).
+  let best: { sender: string; drop: number } | undefined;
+  keys.forEach((k, idx) => {
+    if (idx === recipientIdx || !k.signer) {
+      return;
+    }
+    const p = meta.preBalances[idx];
+    const q = meta.postBalances[idx];
+    if (typeof p !== 'number' || typeof q !== 'number') {
+      return;
+    }
+    const drop = p - q;
+    if (drop >= received && (best === undefined || drop < best.drop)) {
+      best = { sender: k.pubkey.toBase58(), drop };
+    }
+  });
+  return best?.sender;
+}
+
 /** Collect every programId referenced (top-level + inner instructions). */
 export function collectProgramIds(tx: ParsedTransactionWithMeta): Set<string> {
   const ids = new Set<string>();
@@ -455,11 +644,18 @@ export function collectProgramIds(tx: ParsedTransactionWithMeta): Set<string> {
 /**
  * Extract qualifying BUY events from a single parsed transaction.
  *
- * A wallet is treated as a buyer when ALL of the following hold:
- *  - the transaction succeeded and touched a known DEX program;
+ * Detection is VENUE-AGNOSTIC and balance-delta based, so buys routed through
+ * aggregators (Jupiter) or less common AMMs are still captured. A wallet is
+ * treated as a buyer when ALL of the following hold:
+ *  - the transaction succeeded;
  *  - the wallet is a signer (filters out pools/vaults/PDAs);
  *  - the wallet's balance of the target mint INCREASED;
  *  - the wallet's net SOL outflow (native lamports and/or WSOL) is positive.
+ *
+ * The set of program ids is used ONLY to (a) label the venue and (b) sanity-
+ * check that this looks like a swap (touches a known DEX/aggregator or the SPL
+ * token program). The `dex` label falls back to "Other DEX" when SOL→token
+ * clearly happened but no known program matched, and "Unknown" otherwise.
  *
  * SOL spent is estimated as max(native outflow − fee, WSOL outflow) which
  * correctly handles both "wrap SOL then swap" and "swap pre-existing WSOL"
@@ -482,17 +678,23 @@ export function extractBuysFromTransaction(
   }
 
   const programIds = collectProgramIds(tx);
-  let dexFound = false;
+  // Label the venue from known programs; may be 'Unknown'.
+  const labelledDex: Dex = resolveDex(programIds);
+  // A swap-like tx touches a known DEX/aggregator OR the SPL token program.
+  let touchesKnownVenue = false;
+  let touchesTokenProgram = false;
   for (const id of programIds) {
-    if (DEX_PROGRAM_IDS.has(id)) {
-      dexFound = true;
-      break;
+    if (DEX_PROGRAM_IDS.has(id) || AGGREGATOR_PROGRAM_IDS.has(id)) {
+      touchesKnownVenue = true;
+    }
+    if (TOKEN_PROGRAM_IDS.has(id)) {
+      touchesTokenProgram = true;
     }
   }
-  if (!dexFound) {
+  // If nothing token-related happened at all, it cannot be a buy.
+  if (!touchesKnownVenue && !touchesTokenProgram) {
     return [];
   }
-  const dex: Dex = resolveDex(programIds);
 
   const accountKeys = tx.transaction.message.accountKeys;
   const signerSet = new Set<string>();
@@ -549,9 +751,12 @@ export function extractBuysFromTransaction(
 
     const spentLamports = nativeOut > wsolOut ? nativeOut : wsolOut;
     if (spentLamports <= 0n) {
-      continue;
+      continue; // token received but no SOL spent (airdrop/transfer) -> not a buy
     }
     const solSpent = Number(spentLamports) / LAMPORTS_PER_SOL;
+
+    // Pick the most specific venue label we can.
+    const dex: Dex = labelledDex !== 'Unknown' ? labelledDex : 'Other DEX';
 
     events.push({
       wallet: owner,

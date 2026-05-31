@@ -46,6 +46,14 @@ export interface AppConfig {
     readonly minWallets: number;
     readonly similarityTolerance: number;
     readonly maxSeconds: number;
+    /** Enable common-funding-source detection (extra RPC cost). */
+    readonly funderDetection: boolean;
+    /** Only inspect buyers within this many seconds of t0 for funders (0 = all). */
+    readonly funderMaxSeconds: number;
+    /** Cap on how many early buyers to run funder lookups for. */
+    readonly funderMaxWallets: number;
+    /** How many of each wallet's prior signatures to scan for a funder. */
+    readonly funderLookback: number;
   };
   readonly dna: {
     /** Minimum number of distinct tokens a wallet must appear in to count as DNA. */
@@ -193,6 +201,10 @@ function buildConfig(): AppConfig {
       minWallets: parsePositiveInt('CABAL_MIN_WALLETS', 3),
       similarityTolerance,
       maxSeconds: parseNumber('CABAL_MAX_SECONDS', 2),
+      funderDetection: parseBoolean('CABAL_FUNDER_DETECTION', false),
+      funderMaxSeconds: parseNumber('CABAL_FUNDER_MAX_SECONDS', 60),
+      funderMaxWallets: parsePositiveInt('CABAL_FUNDER_MAX_WALLETS', 40),
+      funderLookback: parsePositiveInt('CABAL_FUNDER_LOOKBACK', 10),
     },
     dna: {
       minAppearances: parsePositiveInt('DNA_MIN_APPEARANCES', 2),
